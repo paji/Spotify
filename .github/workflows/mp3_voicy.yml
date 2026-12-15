@@ -9,6 +9,11 @@ on:
     - cron: '38 21 * * *'  # JST 6:38（バックアップ）
     - cron: '3 9 * * *'    # JST 18:03（バックアップ）
   workflow_dispatch:  # 手動実行用
+    inputs:
+      recent_days:
+        description: '直近何日の回を取りに行くか（空なら30日。0にするとMP3の無い全部の回を試す）'
+        required: false
+        default: ''
 
 # 明示的に権限を設定
 permissions:
@@ -846,6 +851,23 @@ jobs:
               filtered_episodes = []
               skipped_premium_count = 0
               skipped_existing_count = 0
+              skipped_old_count = 0
+              
+              # 直近 RECENT_DAYS 日の回だけを取りに行く。
+              # 2025年春の一部の回はMP3が取れないまま毎回取りに行き、別の回の音声で保存されることがあったため
+              # （手動実行で recent_days に 0 を入れると、これまで通り全部の回を試す）
+              recent_days = int(os.environ.get("RECENT_DAYS") or 0)
+              def _is_too_old(ep):
+                  if recent_days <= 0:
+                      return False
+                  try:
+                      from datetime import timezone, timedelta
+                      d = datetime.fromisoformat(ep.get("date_iso", ""))
+                      if d.tzinfo is None:
+                          d = d.replace(tzinfo=timezone.utc)
+                      return datetime.now(timezone.utc) - d > timedelta(days=recent_days)
+                  except Exception:
+                      return False  # 日付が読めない回は、これまで通り試す
               
               for episode in episodes:
                   episode_id = episode["id"]
@@ -865,6 +887,11 @@ jobs:
                       skipped_existing_count += 1
                       continue
                   
+                  # 古い回は試さない
+                  if _is_too_old(episode):
+                      skipped_old_count += 1
+                      continue
+                  
                   filtered_episodes.append(episode)
                   
                   # 最大エピソード数に達したらループを終了
@@ -873,6 +900,8 @@ jobs:
               
               print(f"有料配信のためスキップしたエピソード数: {skipped_premium_count}")
               print(f"既存のmp3ファイルが存在するためスキップしたエピソード数: {skipped_existing_count}")
+              if skipped_old_count:
+                  print(f"{recent_days}日より前の回のためスキップしたエピソード数: {skipped_old_count}")
               print(f"処理対象のエピソード数: {len(filtered_episodes)}")
               
               downloaded_files = []
@@ -943,6 +972,8 @@ jobs:
           EOF
       
       - name: MP3ダウンロードスクリプトを実行
+        env:
+          RECENT_DAYS: ${{ github.event.inputs.recent_days || '30' }}
         run: |
           python voicy_mp3_downloader_v3.py
       
